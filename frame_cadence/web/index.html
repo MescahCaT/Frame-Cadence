@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>映序 · Frame Cadence</title>
+  <link rel="stylesheet" href="/style.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <a class="skip" id="skip" href="#content">跳转到内容</a>
+  <aside class="sidebar">
+    <a class="brand" href="#studio"><i aria-hidden="true"></i><span>映序<small>Frame Cadence</small></span></a>
+    <nav aria-label="工作区">
+      <a href="#studio" data-page="studio">生成工作台</a>
+      <a href="#history" data-page="history">任务记录</a>
+      <a href="#models" data-page="models">模型中心</a>
+      <a href="#accounts" data-page="accounts">API 账号与节点</a>
+      <a href="#settings" data-page="settings">本地设置</a>
+    </nav>
+  </aside>
+  <main id="content" tabindex="-1">
+    <div id="notice" role="status" hidden></div>
+    <div id="view"></div>
+  </main>
+  <dialog id="dialog" aria-labelledby="dialog-title">
+    <div id="dialog-content"></div>
+  </dialog>
+</body>
+</html>
+
