@@ -1,0 +1,2 @@
+@echo off
+powershell.exe -NoProfile -Command "Get-NetTCPConnection -State Listen -LocalPort 48765 -ErrorAction SilentlyContinue | Select-Object -ExpandProperty OwningProcess -Unique | ForEach-Object { Stop-Process -Id $_ }"

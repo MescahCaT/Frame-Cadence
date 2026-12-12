@@ -29,7 +29,7 @@ def open_media(snapshot, url, suffixes):
     return response
 
 
-def save_outputs(identity, snapshot, urls):
+def save_outputs(identity, snapshot, urls, opener=None):
     """写入完整文件后再发布，按尝试与成品编号恢复下载。"""
     directory = Path(snapshot["directory"])
     directory.mkdir(parents=True, exist_ok=True)
@@ -42,7 +42,8 @@ def save_outputs(identity, snapshot, urls):
             stem += "-" + identity
         if "{index}" not in template:
             stem += f"-{index}"
-        with open_media(snapshot, url, suffixes) as response:
+        response = opener(snapshot, url, suffixes) if opener else None
+        with response or open_media(snapshot, url, suffixes) as response:
             extension = suffixes.get(response.headers.get_content_type())
             if not extension:
                 raise OSError("成品格式与任务类型不符")

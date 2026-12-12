@@ -24,6 +24,8 @@ class WindowsCredentials:
         self.free = api.CredFree
         self.free.argtypes = [ctypes.c_void_p]
         self.free.restype = None
+        self.remove = api.CredDeleteW
+        self.remove.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD]
 
     def set(self, identity, secret):
         raw = secret.encode("utf-16-le")
@@ -46,4 +48,8 @@ class WindowsCredentials:
             return ctypes.string_at(entry.contents.Blob, entry.contents.BlobSize).decode("utf-16-le")
         finally:
             self.free(entry)
+
+    def delete(self, identity):
+        if not self.remove(f"FrameCadence/{identity}", 1, 0) and ctypes.get_last_error() != 1168:
+            raise OSError("删除 Windows 凭据失败")
 

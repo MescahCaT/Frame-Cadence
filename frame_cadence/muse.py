@@ -87,6 +87,17 @@ class MuseProvider:
     def submit(self, snapshot, identity):
         kind = snapshot["kind"]
         payload = {"model": snapshot["endpoint"]} | snapshot["params"]
+        if kind == "video":
+            roles = [item.get("role") for item in snapshot.get("references", []) if item["kind"] == "image"]
+            if any(role is not None for role in roles):
+                try:
+                    schema = self.request(snapshot["node"], "/openapi.json")
+                except ProviderError as error:
+                    raise ProviderError(f"未提交生成：无法确认 Muse 图片模式支持，{error}", status=error.status) from error
+                fields = schema.get("components", {}).get("schemas", {}).get("VideoRequest", {}).get("properties", {})
+                if "image_roles" not in fields:
+                    raise ProviderError("Muse 服务尚未支持图片模式，请更新并重启 Muse 服务后重试")
+                payload["image_roles"] = roles
         ratio = payload.get("aspect_ratio")
         if ratio is None:
             payload.pop("aspect_ratio", None)
@@ -110,7 +121,9 @@ class MuseProvider:
         if status in ("queued", "processing"):
             return None
         if status in ("failed", "cancelled"):
-            raise ProviderError("Muse 任务失败或已取消", terminal=True)
+            error = data.get("error")
+            message = error[:800] if isinstance(error, str) and error.strip() else "Muse 任务失败或已取消"
+            raise ProviderError(message, terminal=True)
         if status != "completed":
             raise ProviderError("Muse 返回无法识别的任务状态", transient=True)
         if snapshot["kind"] == "image":

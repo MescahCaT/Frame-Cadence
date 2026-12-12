@@ -1,0 +1,1 @@
+npm --prefix canvas run build

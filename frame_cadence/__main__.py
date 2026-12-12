@@ -26,6 +26,7 @@ def main():
             parser.exit(1, "此数据目录的映序实例已运行。\n")
         app = Application(args.data)
         app.tasks.recover()
+        app.workflows.recover()
         scheduler = Scheduler(app.tasks)
         worker = threading.Thread(target=scheduler.run, name="scheduler")
         try:
@@ -43,6 +44,8 @@ def main():
             except KeyboardInterrupt:
                 pass
             finally:
+                app.canvas_execution.close()
+                app.workflows.stop()
                 scheduler.stop.set()
                 worker.join()
 

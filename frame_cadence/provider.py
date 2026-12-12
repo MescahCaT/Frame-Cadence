@@ -1,6 +1,7 @@
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal
 import json
+from http.client import IncompleteRead, RemoteDisconnected
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
@@ -22,10 +23,13 @@ class NoRedirect(HTTPRedirectHandler):
         return None
 
 
-def request_json(opener, request, timeout=30):
+def request_json(opener, request, timeout=30, *, max_bytes=4 * 1024 * 1024):
     try:
         with opener.open(request, timeout=timeout) as response:
-            result = json.loads(response.read(4 * 1024 * 1024), parse_float=Decimal)
+            body = response.read(max_bytes + 1)
+            if len(body) > max_bytes:
+                raise ProviderError("服务商响应超过可读取大小限制", uncertain=True)
+            result = json.loads(body, parse_float=Decimal)
         if isinstance(result, dict):
             return result
     except HTTPError as error:
@@ -33,10 +37,20 @@ def request_json(opener, request, timeout=30):
         error.close()
         transient = status in (408, 425, 429) or status >= 500
         uncertain = status in (408, 425, 409) or status >= 500 or 300 <= status < 400
-        raise ProviderError(f"服务商返回 HTTP {status}", transient=transient,
+        detail = "（网关等待上游响应超时）" if status == 504 else ""
+        raise ProviderError(f"服务商返回 HTTP {status}{detail}", transient=transient,
                             uncertain=uncertain, status=status) from None
-    except (URLError, OSError, ValueError):
-        raise ProviderError("服务商请求中断或响应无法读取", uncertain=True, transient=True) from None
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        raise ProviderError("服务商返回的内容不是有效 JSON，可能返回了错误页面或不兼容的响应格式", uncertain=True) from None
+    except TimeoutError:
+        raise ProviderError("等待服务商响应超时", uncertain=True, transient=True) from None
+    except (IncompleteRead, RemoteDisconnected):
+        raise ProviderError("服务商连接提前关闭，响应未完整接收", uncertain=True, transient=True) from None
+    except URLError as error:
+        detail = "等待服务商响应超时" if isinstance(error.reason, TimeoutError) else "无法连接服务商，请检查网络、代理或 TLS 连接"
+        raise ProviderError(detail, uncertain=True, transient=True) from None
+    except (OSError, ValueError):
+        raise ProviderError("服务商连接中断或响应读取失败", uncertain=True, transient=True) from None
     raise ProviderError("服务商返回无法识别的响应", uncertain=True)
 
 

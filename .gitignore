@@ -9,6 +9,7 @@ htmlcov/
 build/
 dist/
 *.egg-info/
+node_modules/
 
 # Local configuration and credentials
 .env
@@ -27,6 +28,8 @@ instance.lock
 /output/
 /outputs/
 *.log
+.playwright-mcp/
+/image-mode-validation.png
 
 # Windows and editor files
 Thumbs.db

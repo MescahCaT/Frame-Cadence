@@ -58,6 +58,86 @@ class Store:
                     PRAGMA user_version = 2;
                     COMMIT;
                 """)
+            if db.execute("PRAGMA user_version").fetchone()[0] == 2:
+                db.executescript("""
+                    BEGIN IMMEDIATE;
+                    CREATE TABLE canvases (
+                        id TEXT PRIMARY KEY, name TEXT NOT NULL, graph TEXT NOT NULL,
+                        updated TEXT NOT NULL, revision INTEGER NOT NULL
+                    );
+                    PRAGMA user_version = 3;
+                    COMMIT;
+                """)
+            if db.execute("PRAGMA user_version").fetchone()[0] == 3:
+                db.executescript("""
+                    BEGIN IMMEDIATE;
+                    ALTER TABLE accounts ADD COLUMN created TEXT NOT NULL DEFAULT '';
+                    CREATE TRIGGER accounts_created AFTER INSERT ON accounts
+                    WHEN NEW.created = '' BEGIN
+                        UPDATE accounts SET created = strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE id = NEW.id;
+                    END;
+                    PRAGMA user_version = 4;
+                    COMMIT;
+                """)
+            if db.execute("PRAGMA user_version").fetchone()[0] == 4:
+                db.executescript("""
+                    BEGIN IMMEDIATE;
+                    CREATE TABLE conversations (
+                        id TEXT PRIMARY KEY, title TEXT NOT NULL, model TEXT NOT NULL, node_id TEXT NOT NULL,
+                        system TEXT NOT NULL, draft TEXT NOT NULL, created TEXT NOT NULL, updated TEXT NOT NULL,
+                        revision INTEGER NOT NULL
+                    );
+                    CREATE TABLE conversation_turns (
+                        conversation_id TEXT NOT NULL REFERENCES conversations(id),
+                        attempt_id TEXT NOT NULL UNIQUE REFERENCES attempts(id)
+                    );
+                    INSERT INTO conversations
+                    SELECT a.id,substr(json_extract(a.snapshot,'$.params.prompt'),1,40),
+                           json_extract(a.snapshot,'$.model'),json_extract(a.snapshot,'$.node.id'),
+                           COALESCE(json_extract(a.snapshot,'$.params.system'),''),'',a.created,a.updated,1
+                    FROM attempts a WHERE a.previous IS NULL AND json_extract(a.snapshot,'$.kind')='text';
+                    INSERT INTO conversation_turns
+                    SELECT id,id FROM attempts WHERE previous IS NULL AND json_extract(snapshot,'$.kind')='text';
+                    PRAGMA user_version = 5;
+                    COMMIT;
+                """)
+            if db.execute("PRAGMA user_version").fetchone()[0] == 5:
+                db.executescript("""
+                    BEGIN IMMEDIATE;
+                    CREATE TABLE workflows (
+                        id TEXT PRIMARY KEY, canvas_id TEXT NOT NULL UNIQUE, name TEXT NOT NULL,
+                        revision INTEGER NOT NULL, graph TEXT NOT NULL, created TEXT NOT NULL, updated TEXT NOT NULL
+                    );
+                    CREATE TABLE workflow_runs (
+                        id TEXT PRIMARY KEY, workflow_id TEXT NOT NULL REFERENCES workflows(id),
+                        request_id TEXT NOT NULL, graph TEXT NOT NULL, state TEXT NOT NULL,
+                        progress TEXT NOT NULL, result TEXT, error TEXT, created TEXT NOT NULL, updated TEXT NOT NULL,
+                        UNIQUE(workflow_id, request_id)
+                    );
+                    CREATE INDEX workflow_runs_recent ON workflow_runs(workflow_id, created DESC);
+                    PRAGMA user_version = 6;
+                    COMMIT;
+                """)
+            if db.execute("PRAGMA user_version").fetchone()[0] == 6:
+                db.executescript("""
+                    BEGIN IMMEDIATE;
+                    CREATE TABLE IF NOT EXISTS canvas_versions (
+                        id INTEGER PRIMARY KEY AUTOINCREMENT,
+                        canvas_id TEXT NOT NULL REFERENCES canvases(id) ON DELETE CASCADE,
+                        revision INTEGER NOT NULL, name TEXT NOT NULL, graph TEXT NOT NULL,
+                        created TEXT NOT NULL
+                    );
+                    CREATE INDEX IF NOT EXISTS canvas_versions_recent ON canvas_versions(canvas_id, id DESC);
+                    CREATE TABLE IF NOT EXISTS canvas_templates (
+                        id TEXT PRIMARY KEY, name TEXT NOT NULL, description TEXT NOT NULL,
+                        package BLOB NOT NULL, updated TEXT NOT NULL
+                    );
+                    INSERT INTO canvas_versions(canvas_id,revision,name,graph,created)
+                    SELECT id,revision,name,graph,updated FROM canvases
+                    WHERE NOT EXISTS (SELECT 1 FROM canvas_versions WHERE canvas_id=canvases.id);
+                    PRAGMA user_version = 7;
+                    COMMIT;
+                """)
 
     @contextmanager
     def session(self):
