@@ -82,10 +82,11 @@ export function FloatingWorkbench({children, status}) {
         <svg width="14" height="18" viewBox="0 0 14 18" fill="currentColor" aria-hidden="true">
           {[4, 9, 14].flatMap(y => [4, 10].map(x => <circle key={x + ":" + y} cx={x} cy={y} r="1.4" />))}
         </svg>
-        <span><strong>画布工作台</strong>{!settings.collapsed && <small>拖动到顺手的位置</small>}</span>
+        <span><strong>工具</strong></span>
       </div>
       <button type="button" className="workbench-toggle" aria-expanded={!settings.collapsed}
         aria-label={settings.collapsed ? "展开工作台" : "收起工作台"}
+        title={settings.collapsed ? "展开工作台" : "收起工作台"}
         onClick={() => move({...latest.current, collapsed: !latest.current.collapsed}, true)}>
         <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" strokeWidth="1.8" aria-hidden="true">
           <path d={settings.collapsed ? "M5 7.5 10 12.5 15 7.5" : "M5 12.5 10 7.5 15 12.5"} />

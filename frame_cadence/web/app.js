@@ -5,7 +5,7 @@ const view = $("#view");
 const dialog = $("#dialog");
 const dialogContent = $("#dialog-content");
 const notice = $("#notice");
-const pages = {studio: "生成工作台", workflows: "工作流", history: "任务记录", models: "模型中心",
+const pages = {studio: "对话", workflows: "工作流", history: "任务记录", models: "模型中心",
                accounts: "供应商", settings: "本地设置"};
 const kinds = {text: "对话", image: "图片", video: "视频"};
 const referenceKinds = {image: "参考图", video: "参考视频"};
@@ -21,7 +21,6 @@ const labels = {
 };
 let state;
 let page;
-let estimateVersion = 0;
 let historyBusy = false;
 let historyReload = false;
 let historySnapshot = "";
@@ -31,7 +30,6 @@ let historyLocateRequest = 0;
 let historyLocateTarget = null;
 let mode = "text";
 let submitting = false;
-const drafts = {image: {params: {}}, video: {params: {}}, text: {params: {}}};
 
 function esc(value) {
   return String(value ?? "").replace(/[&<>"']/g, char =>
@@ -88,9 +86,11 @@ function check(name, label, checked) {
 }
 
 function currentModel() {
-  const draft = drafts[mode];
-  const models = state.models.filter(model => model.kind === mode);
-  return models.find(model => model.id === draft.model) ?? models[0];
+  return state.models.find(model => model.id === chatSession?.model) ?? state.models.find(model => model.kind === mode) ?? state.models[0];
+}
+
+function modelBindingKey(model, nodeId = chatSession?.node_id ?? "") {
+  return JSON.stringify([nodeId, model.id]);
 }
 
 function studioNodes(model) {
@@ -132,20 +132,11 @@ function museQuota(node, title = true) {
     (node.quota_error ? '<p class="help error">' + esc(node.quota_error) + '</p>' : '');
 }
 
-function promptFields(draft) {
-  if (!draft.importedPrompts) {
-    return '<textarea id="prompts" name="prompts" required rows="4" placeholder="描述你想生成的画面" aria-describedby="prompt-help">\n' +
-      esc(draft.text) + '</textarea><small id="prompt-help">支持直接粘贴，每行生成一条任务，空行会跳过。</small>';
-  }
-  return '<div class="prompt-list stack">' + draft.importedPrompts.map((prompt, index) =>
-    '<label>提示词 ' + (index + 1) + '<textarea class="prompt-entry" name="prompts" rows="2">\n' +
-    esc(prompt) + '</textarea></label>').join("") + '</div>';
-}
-
 function referenceFields(model) {
   if (!model.references) return "";
-  const references = modelReferences.get(model.id) ?? [];
-  const links = referenceLinks.get(model.id) ?? {};
+  const key = modelBindingKey(model);
+  const references = modelReferences.get(key) ?? [];
+  const links = referenceLinks.get(key) ?? {};
   return '<div class="stack">' +
     Object.keys(model.references).map(kind => {
       const urlOnly = model.reference_url_only?.includes(kind);
@@ -165,88 +156,13 @@ function referenceFields(model) {
     '</div>';
 }
 
-function studioDetails(id, title, content, openSections) {
-  return '<details class="studio-details" id="' + id + '"' + (openSections.has(id) ? " open" : "") +
-    '><summary>' + title + '</summary><div class="detail-body stack">' + content + '</div></details>';
+function cacheDraft() {
+  const form = $("#chat-form");
+  if (form && chatSession) chatSession.draft = form.elements.message.value;
 }
 
 function studio() {
-  $("#content").dataset.mode = mode;
-  if (mode === "text") return chatStudio();
-  const draft = drafts[mode];
-  const model = currentModel();
-  const models = state.models.filter(item => item.kind === mode);
-  const nodes = studioNodes(model);
-  const node = nodes.find(item => item.id === draft.node) ?? nodes[0];
-  const fields = Object.entries(model.fields).map(([id, field]) =>
-    '<label>' + esc(field.label) + '<select name="' + esc(id) + '">' +
-    field.options.map(value => option(value, field.option_labels?.[value] ?? value,
-      field.options.includes(draft.params[id]) ? draft.params[id] : field.default)).join("") +
-    '</select></label>').join("");
-  const openSections = new Set([...view.querySelectorAll(".studio-details[open]")].map(detail => detail.id));
-  const references = modelReferences.get(model.id)?.length ?? 0;
-  const referenceTitle = "参考素材" + (references ? " · " + references + " 个" : "");
-  const modelFields = '<div class="fields studio-models"><label>模型<select name="model">' +
-    models.map(item => option(item.id, item.name, model.id)).join("") +
-    '</select></label><label>供应商模型<select name="node">' +
-    (nodes.length ? nodes.map(item => option(item.id,
-      nodeLabel(item, model.id) + (item.balance ? " · " +
-      item.balance.amount + " " + item.balance.currency : ""), node?.id)).join("") :
-      '<option value="">暂无可用节点</option>') + '</select></label></div>';
-  const balance = node && nodeProtocol(node.provider)?.balance;
-  const costs = node?.provider === "muse" ? museQuota(node) :
-    (balance ? '<div class="section-head"><h2>账号与余额</h2>' + button("刷新余额", "balance", node.id) + '</div>' : '') +
-    '<dl class="summary">' + (balance ? '<div><dt>账号余额</dt><dd>' + money(node.balance) + '</dd></div>' : '') +
-    '<div><dt>单价</dt><dd id="unit-price">未提供</dd></div>' +
-    '<div class="total"><dt>本批预估</dt><dd id="batch-price">—</dd></div></dl>' +
-    (node?.balance_at ? '<p class="help">余额更新于 ' + esc(date(node.balance_at)) + '</p>' : '') +
-    (node?.balance_error ? '<p class="help error">' + esc(node.balance_error) + '</p>' : '');
-  view.innerHTML = '<div class="studio"><header class="studio-heading"><h1>' + pages.studio + '</h1>' +
-    studioTabs() + '</header>' +
-    '<form id="studio-form">' +
-    '<div class="panel composer"><div class="section-head">' +
-    (draft.importedPrompts ? '<strong>提示词</strong>' : '<label for="prompts">提示词</label>') +
-    '<div class="actions prompt-actions">' + button("清空提示词", "clear-prompts") +
-    button("导入 TXT", "import-prompts") + '</div></div>' +
-    '<input name="prompt_file" type="file" accept=".txt,text/plain" hidden>' + promptFields(draft) +
-    '<div class="composer-footer">' + modelFields +
-    '<div class="actions studio-submit"><span id="prompt-count" class="muted"></span>' +
-    '<button class="primary" type="submit"' + (node && !submitting ? "" : " disabled") +
-    '>提交生成</button></div></div>' +
-    (node ? '' : '<a class="node-setup" href="#accounts">' +
-      (model.id === "h3-reference" ? "前往供应商添加模型" : "添加供应商") + '</a>') +
-    '</div><div class="studio-options">' +
-    (fields ? studioDetails("studio-params", "生成参数", '<div class="fields">' + fields + '</div>' +
-      (model.params_help ? '<p class="help">' + esc(model.params_help) + '</p>' : ''), openSections) : '') +
-    (model.references ? studioDetails("studio-references", referenceTitle, referenceFields(model), openSections) : '') +
-    '</div></form>' +
-    studioDetails("studio-costs", node?.provider === "muse" ? "账号池与输出" : "费用预估与输出",
-      costs + '<div><h2>输出目录</h2><p class="help">' + esc(state.settings.directory) + '</p></div>', openSections) +
-    '</div>';
-  estimate();
-}
-
-function studioTabs() {
-  return '<div class="segmented" role="group" aria-label="工作类型">' + Object.entries(kinds).map(([id, name]) =>
-    '<button type="button" data-action="mode" data-id="' + id + '" aria-pressed="' +
-    (id === mode) + '">' + name + '</button>').join("") + '</div>';
-}
-
-function promptValues(form) {
-  return Array.from(form.querySelectorAll('textarea[name="prompts"]'), field => field.value);
-}
-
-function studioInput(values = promptValues($("#studio-form"))) {
-  const form = $("#studio-form");
-  const model = currentModel();
-  return {
-    model: model.id, node: form.elements.node.value,
-    references: modelReferences.get(model.id) ?? [],
-    prompts: drafts[mode].importedPrompts ?
-      values.map(prompt => prompt.trim()).filter(Boolean) : promptLines(values[0]),
-    params: Object.fromEntries(Object.entries(model.fields).map(([key, field]) =>
-      [key, field.options[form.elements[key].selectedIndex]])),
-  };
+  return chatStudio();
 }
 
 function promptLines(text) {
@@ -259,20 +175,20 @@ function checkReferenceLimits(model, combined) {
   }
 }
 
-function addReferences(model, items, addedLink = "") {
-  const existing = modelReferences.get(model.id) ?? [];
+function addReferences(model, items, addedLink = "", key = modelBindingKey(model)) {
+  const existing = modelReferences.get(key) ?? [];
   const combined = model.reference_limit === 1 ? items : existing.concat(items);
   checkReferenceLimits(model, combined);
   if (addedLink) {
-    referenceLinks.set(model.id, {...referenceLinks.get(model.id), [addedLink]: ""});
+    referenceLinks.set(key, {...referenceLinks.get(key), [addedLink]: ""});
   }
   for (const [kind, limit] of Object.entries(model.reference_kind_limits ?? {})) {
     if (combined.filter(item => item.kind === kind).length > limit) {
       throw new Error(referenceKinds[kind] + "最多添加 " + limit + " 个");
     }
   }
-  modelReferences.set(model.id, combined);
-  if (page === "studio" && currentModel().id === model.id) {
+  modelReferences.set(key, combined);
+  if (page === "studio" && modelBindingKey(currentModel()) === key) {
     cacheDraft();
     studio();
   }
@@ -280,13 +196,14 @@ function addReferences(model, items, addedLink = "") {
 
 async function uploadReferences(field) {
   const model = currentModel();
+  const key = modelBindingKey(model);
   const kind = field.name.replace("reference_file_", "");
   const files = Array.from(field.files);
   field.value = "";
-  if (!files.length || uploadingReferences.has(model.id)) return;
-  const existing = model.reference_limit === 1 ? [] : modelReferences.get(model.id) ?? [];
+  if (!files.length || uploadingReferences.has(key)) return;
+  const existing = model.reference_limit === 1 ? [] : modelReferences.get(key) ?? [];
   checkReferenceLimits(model, existing.concat(files.map(() => ({kind}))));
-  uploadingReferences.add(model.id);
+  uploadingReferences.add(key);
   announce("正在添加参考素材…");
   try {
     const items = [];
@@ -299,76 +216,10 @@ async function uploadReferences(field) {
       if (!response.ok) throw new Error(result.error);
       items.push({kind, file: result.file, name: file.name});
     }
-    addReferences(model, items);
+    addReferences(model, items, "", key);
     announce("已添加 " + items.length + " 个参考素材");
   } finally {
-    uploadingReferences.delete(model.id);
-  }
-}
-
-async function importPrompts(input) {
-  const file = input.files[0];
-  const form = input.form;
-  input.value = "";
-  if (!file) return;
-  let text;
-  try {
-    const bytes = new Uint8Array(await file.arrayBuffer());
-    const encoding = bytes[0] === 0xff && bytes[1] === 0xfe ? "utf-16le" :
-      bytes[0] === 0xfe && bytes[1] === 0xff ? "utf-16be" : "utf-8";
-    text = new TextDecoder(encoding, {fatal: true}).decode(bytes);
-  } catch {
-    if (form.isConnected) announce("无法读取 TXT，请使用 UTF-8 或带 BOM 的 UTF-16 编码", true);
-    return;
-  }
-  if (!form.isConnected) return;
-  const prompts = promptLines(text);
-  if (!prompts.length) return announce("TXT 中没有提示词", true);
-  if (prompts.length > 100) return announce("每批最多导入 100 条提示词", true);
-  cacheDraft();
-  drafts[mode].importedPrompts = prompts;
-  studio();
-  announce("已导入 " + prompts.length + " 条提示词");
-}
-
-function cacheDraft() {
-  const form = $("#studio-form");
-  if (form) {
-    const draft = drafts[mode];
-    const values = promptValues(form);
-    const {model, node, params} = studioInput(values);
-    Object.assign(draft, {model, node, params});
-    if (draft.importedPrompts) {
-      draft.importedPrompts = values;
-    } else {
-      draft.text = values[0];
-    }
-  }
-}
-
-function clearPrompts(draft) {
-  delete draft.importedPrompts;
-  delete draft.text;
-}
-
-async function estimate() {
-  const version = ++estimateVersion;
-  const data = studioInput();
-  $("#prompt-count").textContent = data.prompts.length + " 条任务";
-  if (!data.node || !$("#batch-price")) return;
-  if (data.prompts.length > 100) {
-    $("#batch-price").textContent = "最多 100 条";
-    return;
-  }
-  try {
-    const result = await api("estimate", {...data, count: data.prompts.length || 1});
-    if (version !== estimateVersion || page !== "studio") return;
-    $("#batch-price").innerHTML = data.prompts.length ? money(result.total) : "—";
-    const price = result.price;
-    $("#unit-price").innerHTML = price ? money(price) + " / " + esc(price.unit) +
-      (price.source === "public" ? "（公开参考价）" : "（节点配置价）") : "未提供";
-  } catch (error) {
-    if (version === estimateVersion && page === "studio") $("#batch-price").textContent = error.message;
+    uploadingReferences.delete(key);
   }
 }
 
@@ -401,16 +252,16 @@ function settingsPage() {
   view.innerHTML = heading() + '<form data-form="settings" class="panel">' +
     '<h2>主题颜色</h2><div class="actions">' + button("深色", "theme-preset", "dark") +
     button("浅色", "theme-preset", "light") + button("暖灰", "theme-preset", "warm") + '</div>' +
-    '<div class="fields theme-fields">' + themeFields + '</div>' +
+    '<details><summary>自定义颜色</summary><div class="fields theme-fields">' + themeFields + '</div></details>' +
     '<p class="help">颜色会即时预览，点击保存设置后保留。切换页面放弃未保存的颜色。</p>' +
     input("directory", "输出目录", config.directory, "required") +
     input("filename", "文件命名规则", config.filename, "required") +
     '<p class="help">可用变量 {model}、{task}、{index}。</p>' +
-    '<div class="fields">' + Object.entries(kinds).map(([id, name]) =>
+    '<details><summary>并发与性能</summary><div class="fields">' + Object.entries(kinds).map(([id, name]) =>
       input(id + "_concurrency", name + "并发数", config[id + "_concurrency"],
         'type="number" min="1" step="1" max="' + Number.MAX_SAFE_INTEGER + '" required')).join("") +
     '</div><p class="help">按生成类型统计整个工作台的进行中任务。多窗口场景可按实际容量调高。</p>' +
-    '<div><button class="primary" type="submit">保存设置</button></div></form>';
+    '</details><div><button class="primary" type="submit">保存设置</button></div></form>';
 }
 
 function taskDetail(item) {
@@ -460,7 +311,7 @@ function taskRow(item) {
     labels[item.state] + (item.actual ? ' · ' + money(item.actual) : '') +
     (retried ? ' · 已有重试记录' : '') + '</p></div><div class="actions">' +
     (action && !retried ? button(action[0], action[1], item.id) : "") +
-    button("详情", "detail", item.id) + '</div></div>';
+    actionMenu(button("详情", "detail", item.id), "任务详情") + '</div></div>';
 }
 
 async function refreshHistory() {
@@ -507,9 +358,15 @@ async function refreshHistory() {
 }
 
 function render() {
-  ++estimateVersion;
   applyTheme(state?.settings?.theme, true);
-  const [route, query] = location.hash.slice(1).split("?");
+  const [rawRoute, query] = location.hash.slice(1).split("?");
+  const route = rawRoute.replace(/^\//, "");
+  const legacyMode = new URLSearchParams(query || "").get("mode");
+  if (route === "studio" && ["text", "image", "video"].includes(legacyMode)) {
+    mode = legacyMode;
+    history.replaceState(null, "", "#studio");
+    loadChat().then(() => selectModel(state.models.find(model => model.kind === legacyMode)?.id));
+  }
   page = Object.hasOwn(pages, route) ? route : "studio";
   const taskId = page === "history" ? new URLSearchParams(query || "").get("task") : null;
   const locateTask = taskId !== historyLocateTarget;
@@ -530,7 +387,7 @@ function render() {
   if (page === "settings") settingsPage();
   if (page === "history") {
     historySnapshot = "";
-    view.innerHTML = heading(button("刷新", "history-refresh")) +
+    view.innerHTML = heading(actionMenu(button("刷新", "history-refresh"), "任务操作")) +
       '<section class="panel" id="history-list" aria-label="任务批次"></section>' +
       '<div class="history-paging actions">' + button("较新批次", "history-prev") +
       button("较早批次", "history-next") + '</div>';
@@ -556,30 +413,26 @@ async function locateHistoryTask(id, request) {
 }
 
 async function selectModel(id, task) {
+  if (chatBusy) throw new Error("请等待当前消息提交完成");
   const model = state.models.find(item => item.id === id);
-  mode = model.kind;
-  const draft = drafts[mode];
-  Object.assign(draft, {model: id, params: {}});
+  if (!model) throw new Error("模型已不可用");
+  if (!chatReady) await loadChat();
+  if (!chatSession) chatSession = newChatDraft();
+  cacheDraft();
   if (task) {
-    draft.node = task.snapshot.node.id;
-    draft.system = task.snapshot.params.system ?? "";
-    draft.importedPrompts = [task.snapshot.params.prompt];
-    const legacy = task.snapshot.params[model.reference];
-    modelReferences.set(model.id, task.snapshot.references ?? (legacy ? [{kind: "image", url: legacy}] : []));
-    referenceLinks.delete(model.id);
-    for (const key of Object.keys(model.fields)) draft.params[key] = task.snapshot.params[key];
-    if (model.kind === "text") {
-      if (!chatReady) await loadChat();
-      if (chatSession?.id || chatSession?.draft) await persistChat();
-      chatSession = newChatDraft();
-      Object.assign(chatSession, {model: id, node_id: draft.node, system: draft.system, draft: task.snapshot.params.prompt});
-      chatDraftVersion = 1;
-      chatSavedVersion = 0;
-      await persistChat();
-    }
+    if (chatSession.revision || chatSession.draft) await persistChat();
+    chatSession = newChatDraft();
+    chatSession.draft = task.snapshot.params.prompt;
+    chatSession.system = task.snapshot.params.system ?? "";
+    const key = modelBindingKey(model, task.snapshot.node.id);
+    chatParameters.set(key, {...task.snapshot.params});
+    modelReferences.set(key, task.snapshot.references ?? []);
   }
-  if (page === "studio") studio();
-  else location.hash = "studio";
+  mode = model.kind;
+  chatSession.model = id;
+  chatSession.node_id = task?.snapshot.node.id ?? studioNodes(model)[0]?.id ?? "";
+  chatDraftVersion++;
+  if (page === "studio") studio(); else location.hash = "studio";
 }
 
 async function clickAction(action, id) {
@@ -592,18 +445,10 @@ async function clickAction(action, id) {
   }
   if (action.startsWith("chat-")) return chatAction(action, id);
   if (action === "close") return dialog.close();
-  if (action === "import-prompts") return $("#studio-form").elements.prompt_file.click();
-  if (action === "clear-prompts") {
-    cacheDraft();
-    clearPrompts(drafts[mode]);
-    studio();
-    $("#prompts").focus();
-    return;
-  }
-  if (action === "choose-reference") return $("#studio-form").elements["reference_file_" + id].click();
+  if (action === "choose-reference") return $("#chat-form").elements["reference_file_" + id].click();
   if (action === "add-reference") {
     const model = currentModel();
-    const field = $("#studio-form").elements["reference_url_" + id];
+    const field = $("#chat-form").elements["reference_url_" + id];
     const url = field.value.trim();
     let parsed;
     try { parsed = new URL(url); } catch { throw new Error("请输入有效的参考素材 HTTPS 地址"); }
@@ -615,18 +460,15 @@ async function clickAction(action, id) {
   }
   if (action === "remove-reference") {
     const model = currentModel();
-    modelReferences.set(model.id, modelReferences.get(model.id).filter((_, index) => index !== Number(id)));
+    const key = modelBindingKey(model);
+    modelReferences.set(key, modelReferences.get(key).filter((_, index) => index !== Number(id)));
     cacheDraft();
     return studio();
   }
   if (action.startsWith("supplier-")) return supplierAction(action, id);
   if (action.startsWith("workflow-")) return workflowPageAction(action, id);
   if (action === "use-model") return selectModel(id);
-  if (action === "mode") {
-    cacheDraft();
-    mode = id;
-    return studio();
-  }
+  if (action === "mode") return selectModel(state.models.find(model => model.kind === id)?.id);
   if (action === "history-refresh") return refreshHistory();
   if (action === "history-prev" || action === "history-next") {
     historyOffset = Math.max(0, historyOffset + (action === "history-prev" ? -10 : 10));
@@ -676,46 +518,8 @@ async function clickAction(action, id) {
   await refreshHistory();
 }
 
-async function submitBatch() {
-  if (submitting) return;
-  cacheDraft();
-  const draft = drafts[mode];
-  const submittedPrompts = JSON.stringify(draft.importedPrompts ?? draft.text);
-  const data = studioInput();
-  if (uploadingReferences.has(data.model)) throw new Error("请等待参考素材添加完成");
-  if ([...$("#studio-form").querySelectorAll('input[name^="reference_url_"]')].some(field => field.value.trim())) {
-    throw new Error("请先点击「添加链接」保存参考素材地址");
-  }
-  if (!data.prompts.length) throw new Error("请填写提示词");
-  submitting = true;
-  try {
-    const bytes = new TextEncoder().encode(JSON.stringify(data));
-    const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
-    const storageKey = "cadence-submit-" + Array.from(hash, byte =>
-      byte.toString(16).padStart(2, "0")).join("");
-    const requestId = localStorage.getItem(storageKey) ?? crypto.randomUUID();
-    localStorage.setItem(storageKey, requestId);
-    await api("submit", {...data, request_id: requestId});
-    localStorage.removeItem(storageKey);
-    announce("批次已加入队列");
-    if (JSON.stringify(draft.importedPrompts ?? draft.text) === submittedPrompts) {
-      clearPrompts(draft);
-      if (page === "studio" && draft === drafts[mode]) {
-        studio();
-        historyOffset = 0;
-        location.hash = "history";
-      }
-    }
-  } finally {
-    submitting = false;
-    const button = $("#studio-form button[type=submit]");
-    if (button) button.disabled = !$("#studio-form").elements.node.value;
-  }
-}
-
 async function submitForm(form) {
   if (form.id === "chat-form") return sendChat();
-  if (form.id === "studio-form") return submitBatch();
   const type = form.dataset.form;
   const values = type === "supplier" ? supplierValues(form) : Object.fromEntries(new FormData(form));
   if (form.dataset.id) values.id = form.dataset.id;
@@ -767,14 +571,11 @@ document.addEventListener("submit", async event => {
 });
 
 document.addEventListener("input", event => {
-  if (event.target.name === "prompts") {
-    cacheDraft();
-    estimate();
-  }
   if (event.target.name?.startsWith("reference_url_")) {
     const model = currentModel();
     const kind = event.target.name.replace("reference_url_", "");
-    referenceLinks.set(model.id, {...referenceLinks.get(model.id), [kind]: event.target.value});
+    const key = modelBindingKey(model);
+    referenceLinks.set(key, {...referenceLinks.get(key), [kind]: event.target.value});
   }
 
 });
@@ -787,22 +588,9 @@ document.addEventListener("change", event => {
     return;
   }
   if (event.target.form?.dataset.form === "supplier") return;
-  if (event.target.form?.id !== "studio-form") return;
-  if (event.target.name === "prompt_file") return importPrompts(event.target);
+  if (event.target.form?.id !== "chat-form") return;
   if (event.target.name?.startsWith("reference_file_")) {
     return uploadReferences(event.target).catch(error => announce(error.message, true));
-  }
-  if (event.target.name === "model") {
-    drafts[mode].model = event.target.value;
-    drafts[mode].params = {};
-    studio();
-  } else {
-    cacheDraft();
-    if (event.target.name === "node") {
-      studio();
-      $("#studio-form").elements.node.focus();
-    }
-    else estimate();
   }
 });
 

@@ -6,7 +6,7 @@ const workflowStateLabels = {queued: "排队中", running: "执行中", stopping
   done: "已完成", failed: "失败", unknown: "待核对", cancelled: "已取消", pending: "等待执行"};
 
 async function workflowsPage() {
-  view.innerHTML = heading(button("刷新列表", "workflow-list")) +
+  view.innerHTML = heading(actionMenu(button("刷新列表", "workflow-list"), "工作流操作")) +
     '<div class="workflow-page"><aside class="workflow-library" aria-label="已发布工作流"><p class="help">正在读取工作流…</p></aside>' +
     '<div class="workflow-detail"><p class="help">选择已发布的工作流，导入批次并预检。</p></div></div>';
   try {
@@ -42,18 +42,18 @@ function renderWorkflowDetail() {
   const target = $(".workflow-detail");
   if (!item) {target.innerHTML = '<p>在左侧选择工作流，或从画布发布新的工作流。</p>'; return;}
   target.innerHTML = '<section class="panel workflow-overview"><header><div><h2>' + esc(item.name) +
-    '</h2><p class="help">已发布版本 ' + esc(item.revision) + '</p></div><a href="/canvas#' + esc(item.canvas_id) + '">打开来源画布</a></header>' +
-    '<div class="actions">' + button("更新为已保存画布", "workflow-update") + button("停用工作流", "workflow-disable") + '</div>' +
+    '</h2><p class="help">版本 ' + esc(item.revision) + '</p></div><div class="actions"><a href="/canvas#' + esc(item.canvas_id) + '">打开画布</a>' +
+    actionMenu(button("更新为已保存画布", "workflow-update") + button("停用工作流", "workflow-disable"), "当前工作流操作") + '</div></header>' +
     '<details><summary>输入字段与接口</summary><ul>' + item.inputs.map(field => '<li>' + esc(workflowFieldLabel(field)) +
       ' <small><code>' + esc(field.name) + '</code> · ' + esc(field.kind) + '</small></li>').join("") + '</ul><p class="help">外部接口令牌仅在发布或轮换时显示。</p>' +
     button("轮换接口令牌", "workflow-token") + '<div class="workflow-token-result"></div></details></section>' +
-    '<section class="panel workflow-import"><h2>导入批次</h2><p class="help">模板表头使用输入显示名称，旧字段名仍兼容。TXT 使用 | 分隔；Excel 使用相同列名。最后一列为 output-install。' +
-    '首条数据须填写输出目录，之后留空继承上一非空目录；其他输入不继承。</p><div class="actions">' +
-    button("下载 TXT 模板", "workflow-template", "txt") + button("下载 Excel 模板", "workflow-template", "xlsx") + '</div>' +
+    '<section class="panel workflow-import"><header><h2>导入批次</h2>' +
+    actionMenu(button("下载 TXT 模板", "workflow-template", "txt") + button("下载 Excel 模板", "workflow-template", "xlsx"), "下载模板") + '</header>' +
     '<div class="fields"><label>批次文件<input id="workflow-file" type="file" accept=".txt,.xlsx"></label>' +
     '<label>素材根目录（可选）<input id="workflow-media-root" placeholder="D:\\素材；用于解析相对路径"></label>' +
     '<label>行间并发<input id="workflow-concurrency" type="number" min="1" max="10" value="2"></label></div>' +
-    '<p class="help">图片输入可填 HTTPS 地址或本机路径；每行内部按节点依赖运行，不同行可并发。全部末端输出保存到该行目录，文件名自动避免覆盖。</p><div class="actions">' +
+    '<details class="inline-help"><summary>填写说明</summary><p class="help">TXT 使用 | 分隔，Excel 使用相同表头。最后一列 output-install 为输出目录，首条必填，之后留空继承；其他输入不继承。' +
+    '素材可填公开 URL 或本机路径。每行按节点顺序运行，末端结果保存到该行目录。空行自动跳过。</p></details><div class="actions">' +
     button("检查批次", "workflow-preview") + button("启动批次", "workflow-start", "", true) + '</div>' +
     '<div id="workflow-preview" aria-live="polite"></div></section>' +
     '<section class="panel workflow-batches"><header><h2>批次与结果</h2>' + button("刷新批次", "workflow-batches") +

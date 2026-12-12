@@ -1,9 +1,12 @@
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
+from threading import Event
 import unittest
+from unittest.mock import patch
 from uuid import uuid4
 
 from frame_cadence.app import Application
+from frame_cadence.references import save_reference
 from frame_cadence.store import encode
 import test_suppliers
 
@@ -96,7 +99,7 @@ class ConversationSessionTests(unittest.TestCase):
         self.assertEqual(self.app.conversations.load(other["id"])["turns"], [])
 
     def test_validation_rejects_invalid_models_drafts_and_requests(self):
-        for data in ({"model": "openai-image"}, {"draft": "x" * 20001}, {"system": []},
+        for data in ({"model": "missing-model"}, {"draft": "x" * 20001}, {"system": []},
                      {"title": "x" * 81}, {"node_id": []}):
             with self.subTest(data=str(data)[:50]), self.assertRaises(ValueError):
                 self.app.conversations.save(data)
@@ -122,6 +125,138 @@ class ConversationSessionTests(unittest.TestCase):
         self.assertEqual(self.app.tasks.attempt(next_result["task_id"])["snapshot"]["params"]["messages"], [
             {"role": "user", "content": "Remember Ada"}, {"role": "assistant", "content": "Hello Ada"},
         ])
+
+    def media_session(self, session, model="axeai-video", provider="axeai"):
+        account = self.app.catalog.save_supplier(self.supplier(connections=[self.connection(provider, model, "fixture-media")]))
+        node = self.saved(account)["connections"][0]["id"]
+        return self.app.conversations.save(session | {"model": model, "node_id": node})
+
+    def test_media_inputs_parameters_outputs_and_retry_survive_reopen(self):
+        from io import BytesIO
+        session = self.media_session(self.session())
+        content = b"fixture image bytes"
+        file = save_reference(self.app.tasks.reference_directory, BytesIO(content), len(content), "png")
+        references = [{"kind": "image", "file": file, "name": "reference.png", "role": "first_frame"}]
+        request = {"id": session["id"], "revision": session["revision"], "prompt": "Create a video",
+                   "request_id": str(uuid4()), "references": references, "params": {"duration": 5}}
+        result = self.app.conversations.send(request)
+        self.app.tasks.update(result["task_id"], "failed", error="temporary failure")
+        child = self.app.tasks.action(result["task_id"], "retry")
+        self.app.tasks.update(child, "done", outputs=encode([str(self.directory / "video.mp4")]), error=None)
+        self.app = Application(self.directory, credentials=self.credentials, download=self.download)
+        turn = self.app.conversations.load(session["id"])["turns"][0]
+        self.assertEqual((turn["kind"], turn["task_id"], turn["model_id"]), ("video", child, "axeai-video"))
+        self.assertEqual(turn["references"], references)
+        self.assertEqual(turn["params"]["duration"], 5)
+        self.assertEqual(turn["outputs"], [str(self.directory / "video.mp4")])
+        self.assertEqual(self.app.conversations.send(request)["task_ids"], result["task_ids"])
+        self.assertEqual(len(self.app.conversations.load(session["id"])["turns"]), 1)
+
+    def test_media_batch_preserves_order_and_idempotency(self):
+        session = self.media_session(self.session(), "openai-image", "openai_images")
+        request = {"id": session["id"], "revision": session["revision"],
+                   "prompts": ["First image", "Second image"], "request_id": str(uuid4())}
+        with ThreadPoolExecutor(max_workers=3) as executor:
+            results = list(executor.map(lambda _: self.app.conversations.send(request), range(3)))
+        self.assertTrue(all(result == results[0] for result in results))
+        loaded = self.app.conversations.load(session["id"])
+        self.assertEqual([turn["prompt"] for turn in loaded["turns"]], request["prompts"])
+        self.assertEqual([turn["task_id"] for turn in loaded["turns"]], results[0]["task_ids"])
+        self.assertEqual({turn["batch_id"] for turn in loaded["turns"]}, {results[0]["batch_id"]})
+
+    def test_media_remains_independent_while_text_context_stays_ordered(self):
+        session = self.session()
+        text_node = session["node_id"]
+        first = self.send(session, "Remember Ada")
+        session = self.media_session(self.app.conversations.load(session["id"]))
+        self.send(session, "Create video")
+        session = self.app.conversations.load(session["id"])
+        self.send(session, "Create another video")
+        session = self.app.conversations.save(self.app.conversations.load(session["id"]) |
+                                              {"model": "openai-chat", "node_id": text_node})
+        with self.assertRaisesRegex(ValueError, "等待回答"):
+            self.send(session, "Wait for earlier text")
+        self.finish(first, answer="Hello Ada")
+        result = self.send(self.app.conversations.load(session["id"]), "What is my name?")
+        self.assertEqual(self.app.tasks.attempt(result["task_id"])["snapshot"]["params"]["messages"], [
+            {"role": "user", "content": "Remember Ada"}, {"role": "assistant", "content": "Hello Ada"}])
+        self.assertEqual(len(self.app.conversations.load(session["id"])["turns"]), 4)
+
+    def test_invalid_media_input_leaves_no_partial_conversation_turn(self):
+        session = self.media_session(self.session())
+        for values in ({"params": {"duration": 999}}, {"references": [{"kind": "image", "file": "missing.png"}]},
+                       {"prompts": []}, {"prompts": ["x"] * 101}, {"prompt": "x" * 8001}):
+            with self.subTest(values=str(values)[:80]), self.assertRaises(ValueError):
+                self.app.conversations.send({"id": session["id"], "revision": session["revision"],
+                                            "prompt": "Create video", "request_id": str(uuid4())} | values)
+        self.assertEqual(self.app.conversations.load(session["id"]), session)
+        self.assertEqual(self.app.tasks.history(), [])
+
+    def test_text_attachment_is_sent_with_prompt_and_restored(self):
+        from io import BytesIO
+        from test_protocols import Response
+        session = self.session()
+        content = b"fixture image bytes"
+        file = save_reference(self.app.tasks.reference_directory, BytesIO(content), len(content), "png")
+        references = [{"kind": "image", "file": file, "name": "scene.png"}]
+        result = self.app.conversations.send({"id": session["id"], "revision": session["revision"],
+            "prompt": "Describe the image", "references": references, "request_id": str(uuid4())})
+        adapter = self.app.catalog.adapter(self.app.catalog.node(session["node_id"]))
+        with patch.object(adapter.http, "open", return_value=Response({"choices": [
+                {"message": {"content": "A scene"}, "finish_reason": "stop"}]})) as opened:
+            self.app.tasks.execute(self.app.tasks.claim())
+        import json
+        payload = json.loads(opened.call_args.args[0].data)
+        message = payload["messages"][-1]["content"]
+        self.assertEqual(message[0], {"type": "text", "text": "Describe the image"})
+        self.assertEqual(message[1]["type"], "image_url")
+        self.assertTrue(message[1]["image_url"]["url"].startswith("data:image/png;base64,"))
+        turn = self.app.conversations.load(session["id"])["turns"][0]
+        self.assertEqual(turn["references"], references)
+        self.assertEqual((turn["task_id"], turn["state"], turn["answer"]), (result["task_id"], "done", "A scene"))
+
+    def test_preparation_rechecks_revision_without_holding_write_lock(self):
+        session = self.media_session(self.session())
+        entered, release = Event(), Event()
+        original = self.app.tasks.prepare_submission
+        def prepare(data):
+            entered.set()
+            release.wait(3)
+            return original(data)
+        with patch.object(self.app.tasks, "prepare_submission", side_effect=prepare), ThreadPoolExecutor() as pool:
+            future = pool.submit(self.send, session, "Create a video")
+            self.assertTrue(entered.wait(2))
+            updated = self.app.conversations.save(session | {"draft": "Newer draft"})
+            release.set()
+            with self.assertRaisesRegex(ValueError, "其他窗口更新"):
+                future.result()
+        self.assertEqual(self.app.conversations.load(session["id"]), updated)
+        self.assertEqual(self.app.tasks.history(), [])
+
+    def test_manual_text_retry_during_preparation_prevents_stale_context(self):
+        session = self.session()
+        first = self.send(session, "Remember Ada")
+        session = self.finish(first, "failed", "")
+        entered, release = Event(), Event()
+        original = self.app.tasks.prepare_submission
+        def prepare(data):
+            entered.set()
+            release.wait(3)
+            return original(data)
+        with patch.object(self.app.tasks, "prepare_submission", side_effect=prepare), ThreadPoolExecutor() as pool:
+            future = pool.submit(self.send, session, "What is my name?")
+            self.assertTrue(entered.wait(2))
+            child = self.app.tasks.action(first["task_id"], "retry")
+            self.app.tasks.update(child, "done", remote=encode({"text": "Hello Ada"}), error=None)
+            release.set()
+            with self.assertRaisesRegex(ValueError, "记录已更新"):
+                future.result()
+        loaded = self.app.conversations.load(session["id"])
+        self.assertEqual(len(loaded["turns"]), 1)
+        self.assertEqual(loaded["turns"][0]["task_id"], child)
+        result = self.send(loaded, "What is my name?")
+        self.assertEqual(self.app.tasks.attempt(result["task_id"])["snapshot"]["params"]["messages"], [
+            {"role": "user", "content": "Remember Ada"}, {"role": "assistant", "content": "Hello Ada"}])
 
     def test_v4_migration_backfills_each_text_attempt_and_keeps_seed_context(self):
         account = self.app.catalog.save_supplier(self.supplier())

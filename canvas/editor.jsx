@@ -9,6 +9,7 @@ import "./editor.css";
 
 import {Card, cards} from "./card.jsx";
 import {FloatingWorkbench} from "./FloatingWorkbench.jsx";
+import {ActionMenu} from "./ActionMenu.jsx";
 import {errorIssues, nodeIssues} from "./validation.js";
 import {CanvasPanels, canvasApi} from "./CanvasPanels.jsx";
 import {executionActive, mergeExecutionTasks, protectedNodes, taskPending, upstreamNodes} from "./execution.js";
@@ -557,9 +558,13 @@ function Editor({initial, list, open, onSaved, onCopied, onDeleted, loading, loa
   return <>
     <div className="canvas-header">
       <div className="canvas-document">
-        <h1>画布</h1>
-        <input aria-label="画布名称" value={name} disabled={locked} maxLength={120}
-          onChange={event => changeEdit({name: event.target.value}, "name")} />
+        <h1 title={name}>{name || "未命名画布"}</h1>
+        <ActionMenu label="画布操作">
+          <label>重命名<input aria-label="画布名称" value={name} disabled={locked} maxLength={120}
+            onChange={event => changeEdit({name: event.target.value}, "name")} /></label>
+          <button type="button" disabled={locked || saving || !flow} onClick={() => save(true)}>复制 / 另存为</button>
+          <button type="button" disabled={locked || saving || !document.revision} onClick={deleteCanvas}>删除画布</button>
+        </ActionMenu>
       </div>
       <div className="canvas-file-actions">
         <select aria-label="打开画布" value={document.revision ? document.id : ""}
@@ -572,8 +577,6 @@ function Editor({initial, list, open, onSaved, onCopied, onDeleted, loading, loa
       <div className="canvas-save-actions">
         <span className="canvas-status" role="status">{status}{statusKey === "saved" && savedAt &&
           " · " + new Date(savedAt).toLocaleTimeString([], {hour: "2-digit", minute: "2-digit", second: "2-digit"})}</span>
-        <button type="button" disabled={locked || saving || !flow} onClick={() => save(true)}>复制 / 另存为</button>
-        <button type="button" disabled={locked || saving || !document.revision} onClick={deleteCanvas}>删除画布</button>
         <button type="button" className="primary" disabled={locked || saving || !flow} onClick={() => save()}>保存画布</button>
 
       </div>
@@ -649,16 +652,17 @@ function Editor({initial, list, open, onSaved, onCopied, onDeleted, loading, loa
       {search && <div className="canvas-search-results">{nodes.filter(node =>
         [nodeTitle(node), node.data.description, node.data.group].some(value => value?.toLowerCase().includes(search.toLowerCase())))
         .map(node => <button type="button" key={node.id} onClick={() => focusNode(node.id)}>{nodeTitle(node)}</button>)}</div>}
-      <p className="help">拖动标题移动节点；Shift 多选；连接点传递输入；Ctrl+Z 撤销。连线可拖动端点改接。</p>
+      <details><summary>操作提示</summary><p className="help">拖动标题移动节点；Shift 多选；连接点传递输入；Ctrl+Z 撤销。连线可拖动端点改接。</p></details>
     </div>
         <section className="workbench-section workbench-files" aria-label="工作流管理">
-          <h3>工作流</h3>
+          <details className="workbench-more"><summary>共享与版本</summary>
           <div className="workbench-action-grid">
         <button type="button" disabled={locked} onClick={() => setPanel(panel === "share" ? null : "share")}>导入 / 导出</button>
         <button type="button" disabled={locked} onClick={() => setPanel(panel === "templates" ? null : "templates")}>模板</button>
         <button type="button" disabled={locked || !document.revision} onClick={() => setPanel(panel === "versions" ? null : "versions")}>历史版本</button>
-        <button type="button" disabled={locked || saving || !document.revision || workflowBusy} onClick={openWorkflow}>发布工作流</button>
           </div>
+          </details>
+          <button type="button" disabled={locked || saving || !document.revision || workflowBusy} onClick={openWorkflow}>发布工作流</button>
           {workflowOpen && <div className="workflow-publish">
             {workflowError && <p className="card-error">{workflowError}</p>}
             <p className="help">{workflow?.enabled ? `已发布版本 ${workflow.revision}` : "发布已保存画布，在工作流页面导入批次运行。"}</p>

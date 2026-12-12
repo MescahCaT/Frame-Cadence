@@ -1,5 +1,44 @@
 "use strict";
 
+function actionMenu(content, label = "更多操作") {
+  return '<details class="action-menu"><summary title="' + esc(label) + '" aria-label="' + esc(label) +
+    '"><span aria-hidden="true">⋯</span></summary><div class="action-menu-items">' + content + '</div></details>';
+}
+
+function placeActionMenu(menu) {
+  const panel = menu.querySelector(".action-menu-items"), anchor = menu.querySelector("summary").getBoundingClientRect();
+  const left = Math.max(8, Math.min(anchor.right - panel.offsetWidth, innerWidth - panel.offsetWidth - 8));
+  const top = anchor.bottom + panel.offsetHeight + 8 <= innerHeight ? anchor.bottom + 4 : Math.max(8, anchor.top - panel.offsetHeight - 4);
+  panel.style.left = left + "px"; panel.style.top = top + "px";
+}
+document.addEventListener("toggle", event => {
+  const menu = event.target.closest?.(".action-menu");
+  if (!menu?.open) return;
+  document.querySelectorAll(".action-menu[open]").forEach(other => {if (other !== menu) other.open = false;});
+  placeActionMenu(menu);
+}, true);
+document.addEventListener("click", event => {
+  document.querySelectorAll(".action-menu[open]").forEach(menu => {
+    if (!menu.contains(event.target) || event.target.closest("button,a")) menu.open = false;
+  });
+});
+document.addEventListener("keydown", event => {
+  if (event.key !== "Escape") return;
+  const open = [...document.querySelectorAll(".action-menu[open]")];
+  if (!open.length) return;
+  event.preventDefault(); event.stopPropagation();
+  open.at(-1).querySelector("summary").focus();
+  open.forEach(menu => {menu.open = false;});
+}, true);
+const closeActionMenus = () => {
+  document.querySelectorAll(".action-menu[open]").forEach(menu => {menu.open = false;});
+};
+window.addEventListener("resize", closeActionMenus);
+window.addEventListener("scroll", event => {
+  if (event.target.closest?.(".action-menu-items")) return;
+  document.querySelectorAll(".action-menu[open]").forEach(placeActionMenu);
+}, true);
+
 const supplierCategories = {all: "全部", official: "模型厂商", platform: "第三方平台", local: "本地", custom: "自定义"};
 let supplierCategory = "all";
 let supplierDraft;
@@ -36,8 +75,8 @@ function supplierRow(supplier, connections, kind) {
               (binding.label || node.label) + " · " + binding.endpoint).join(" / ");
             return '<div class="supplier-connection"><div><strong>' + esc(node.label) + '</strong><p class="help">' +
               esc(modelNames || '尚未配置模型，可在管理中添加') + (node.enabled ? '' : ' · 已停用') + '</p><p class="help">' + esc(node.endpoint) +
-              '</p></div><div class="actions">' + button("测试连接", "connection", node.id) +
-              (protocol?.balance && node.provider !== "muse" ? button("刷新余额", "balance", node.id) : '') + '</div></div>' +
+              '</p></div><div class="actions">' + actionMenu(button("测试连接", "connection", node.id) +
+              (protocol?.balance && node.provider !== "muse" ? button("刷新余额", "balance", node.id) : ''), "连接操作") + '</div></div>' +
               (node.provider === "muse" ? '<details><summary>Muse 额度</summary><div class="stack">' +
                 museQuota(node, false) + '</div></details>' : '') +
               (node.balance ? '<p class="help">余额 ' + money(node.balance) + '</p>' : '') +
@@ -148,8 +187,8 @@ function editSupplier(id, presetId) {
     check("enabled", "启用供应商", existing?.enabled ?? true) + '</div></details>' +
     '<div class="actions"><button class="primary" type="submit">保存供应商</button>' +
     button("取消", "close") +
-    (existing ? button("复制供应商", "supplier-copy", existing.id) : '') +
-    (existing ? button("删除供应商", "supplier-delete", existing.id) : '') +
+    (existing ? actionMenu(button("复制供应商", "supplier-copy", existing.id) +
+      button("删除供应商", "supplier-delete", existing.id), "供应商操作") : '') +
     (!existing ? button("返回选择", "supplier-choose") : '') + '</div>' +
     (existing ? '<p class="help">复制已保存配置；当前未保存修改不包含，复制后可独立修改名称、地址及模型。</p><div class="supplier-copy-result" role="status"></div>' : '') +
     '</form>');
