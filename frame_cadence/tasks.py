@@ -223,45 +223,49 @@ class Tasks:
     def action(self, identity, action):
         with self.store.session() as db:
             db.execute("BEGIN IMMEDIATE")
-            if action == "acknowledge":
-                row = db.execute("""
-                    WITH RECURSIVE chain AS (
-                        SELECT *,rowid AS sequence,0 AS depth FROM attempts WHERE id=?
-                        UNION ALL
-                        SELECT attempts.*,attempts.rowid,chain.depth+1 FROM attempts
-                        JOIN chain ON attempts.previous=chain.id
-                    )
-                    SELECT * FROM chain ORDER BY depth DESC,sequence DESC LIMIT 1
-                """, (identity,)).fetchone()
-                if row is None:
-                    raise ValueError("任务不存在")
-                if row["state"] == "failed" and (row["error"] or "").startswith(ACKNOWLEDGED_UNKNOWN):
-                    return row["id"]
-                if row["state"] != "unknown":
-                    raise ValueError("仅可确认受理待确认的最新任务，请刷新状态")
-                error = ACKNOWLEDGED_UNKNOWN + ("\n原错误：" + row["error"] if row["error"] else "")
-                db.execute("UPDATE attempts SET state='failed',error=?,updated=? WHERE id=?",
-                           (error, now(), row["id"]))
-                return row["id"]
-            row = db.execute("SELECT * FROM attempts WHERE id=?", (identity,)).fetchone()
-            if not row:
+            return self.action_in(db, identity, action)
+
+    def action_in(self, db, identity, action):
+        """Apply a task action within the caller's transaction."""
+        if action == "acknowledge":
+            row = db.execute("""
+                WITH RECURSIVE chain AS (
+                    SELECT *,rowid AS sequence,0 AS depth FROM attempts WHERE id=?
+                    UNION ALL
+                    SELECT attempts.*,attempts.rowid,chain.depth+1 FROM attempts
+                    JOIN chain ON attempts.previous=chain.id
+                )
+                SELECT * FROM chain ORDER BY depth DESC,sequence DESC LIMIT 1
+            """, (identity,)).fetchone()
+            if row is None:
                 raise ValueError("任务不存在")
-            if action == "cancel" and row["state"] == "queued":
-                state = "cancelled"
-            elif action == "download" and row["state"] == "download_failed":
-                state = "ready"
-            elif action == "poll" and row["state"] == "poll_failed":
-                state = "remote"
-            elif ((action == "retry" and row["state"] in ("failed", "cancelled"))
-                  or (action == "resubmit" and row["state"] == "unknown")):
-                if db.execute("SELECT 1 FROM attempts WHERE previous=?", (identity,)).fetchone():
-                    raise ValueError("此任务已有重试记录")
-                return self.insert(db, row["batch_id"], decode(row["snapshot"]), identity)
-            else:
-                raise ValueError("当前任务状态不支持该操作")
-            db.execute("UPDATE attempts SET state=?, updated=?, next=0, failures=0, error=NULL WHERE id=?",
-                       (state, now(), identity))
-            return identity
+            if row["state"] == "failed" and (row["error"] or "").startswith(ACKNOWLEDGED_UNKNOWN):
+                return row["id"]
+            if row["state"] != "unknown":
+                raise ValueError("仅可确认受理待确认的最新任务，请刷新状态")
+            error = ACKNOWLEDGED_UNKNOWN + ("\n原错误：" + row["error"] if row["error"] else "")
+            db.execute("UPDATE attempts SET state='failed',error=?,updated=? WHERE id=?",
+                       (error, now(), row["id"]))
+            return row["id"]
+        row = db.execute("SELECT * FROM attempts WHERE id=?", (identity,)).fetchone()
+        if not row:
+            raise ValueError("任务不存在")
+        if action == "cancel" and row["state"] == "queued":
+            state = "cancelled"
+        elif action == "download" and row["state"] == "download_failed":
+            state = "ready"
+        elif action == "poll" and row["state"] == "poll_failed":
+            state = "remote"
+        elif ((action == "retry" and row["state"] in ("failed", "cancelled"))
+              or (action == "resubmit" and row["state"] == "unknown")):
+            if db.execute("SELECT 1 FROM attempts WHERE previous=?", (identity,)).fetchone():
+                raise ValueError("此任务已有重试记录")
+            return self.insert(db, row["batch_id"], decode(row["snapshot"]), identity)
+        else:
+            raise ValueError("当前任务状态不支持该操作")
+        db.execute("UPDATE attempts SET state=?, updated=?, next=0, failures=0, error=NULL WHERE id=?",
+                   (state, now(), identity))
+        return identity
 
     def retry(self, identity):
         return self.action(identity, "retry")

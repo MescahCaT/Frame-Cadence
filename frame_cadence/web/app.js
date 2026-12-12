@@ -5,7 +5,7 @@ const view = $("#view");
 const dialog = $("#dialog");
 const dialogContent = $("#dialog-content");
 const notice = $("#notice");
-const pages = {studio: "生成工作台", history: "任务记录", models: "模型中心",
+const pages = {studio: "生成工作台", workflows: "工作流", history: "任务记录", models: "模型中心",
                accounts: "供应商", settings: "本地设置"};
 const kinds = {text: "对话", image: "图片", video: "视频"};
 const referenceKinds = {image: "参考图", video: "参考视频"};
@@ -26,6 +26,9 @@ let historyBusy = false;
 let historyReload = false;
 let historySnapshot = "";
 let historyOffset = 0;
+let historyLocatedTask = null;
+let historyLocateRequest = 0;
+let historyLocateTarget = null;
 let mode = "text";
 let submitting = false;
 const drafts = {image: {params: {}}, video: {params: {}}, text: {params: {}}};
@@ -452,7 +455,7 @@ function taskRow(item) {
     poll_failed: ["恢复查询", "poll"], unknown: ["重新提交", "resubmit"]};
   const action = actions[item.state];
   const retried = historyItems.some(other => other.previous === item.id);
-  return '<div class="row"><div><strong>' + esc(s.params.prompt.slice(0, 100)) + '</strong>' +
+  return '<div class="row" data-task-id="' + esc(item.id) + '"><div><strong>' + esc(s.params.prompt.slice(0, 100)) + '</strong>' +
     '<p class="help">' + esc(taskNode) + ' · ' +
     labels[item.state] + (item.actual ? ' · ' + money(item.actual) : '') +
     (retried ? ' · 已有重试记录' : '') + '</p></div><div class="actions">' +
@@ -474,7 +477,7 @@ async function refreshHistory() {
     const snapshot = JSON.stringify(items);
     if (snapshot === historySnapshot) return;
     historySnapshot = snapshot;
-    historyItems = items;
+    historyItems = historyLocatedTask && !items.some(item => item.id === historyLocatedTask.id) ? [...items, historyLocatedTask] : items;
     const list = $("#history-list");
     const opened = new Set([...list.querySelectorAll("details[open]")].map(group => group.dataset.batch));
     const batches = new Map();
@@ -506,13 +509,22 @@ async function refreshHistory() {
 function render() {
   ++estimateVersion;
   applyTheme(state?.settings?.theme, true);
-  page = Object.hasOwn(pages, location.hash.slice(1)) ? location.hash.slice(1) : "studio";
+  const [route, query] = location.hash.slice(1).split("?");
+  page = Object.hasOwn(pages, route) ? route : "studio";
+  const taskId = page === "history" ? new URLSearchParams(query || "").get("task") : null;
+  const locateTask = taskId !== historyLocateTarget;
+  if (locateTask) {
+    historyLocateTarget = taskId;
+    historyLocatedTask = null;
+    historyLocateRequest += 1;
+  }
   $("#content").dataset.view = page;
   for (const link of document.querySelectorAll("[data-page]")) {
     if (link.dataset.page === page) link.setAttribute("aria-current", "page");
     else link.removeAttribute("aria-current");
   }
   if (page === "studio") studio();
+  if (page === "workflows") workflowsPage();
   if (page === "models") modelsPage();
   if (page === "accounts") suppliersPage();
   if (page === "settings") settingsPage();
@@ -526,7 +538,21 @@ function render() {
     $('[data-action="history-next"]').id = "history-next";
     $("#history-next").disabled = true;
     refreshHistory();
+    if (taskId && locateTask) locateHistoryTask(taskId, historyLocateRequest);
   }
+}
+
+async function locateHistoryTask(id, request) {
+  if (!/^[a-f0-9]{32}$/.test(id)) {announce("任务标识无效", true); return;}
+  announce("正在定位任务记录…");
+  try {
+    const task = await api("task?id=" + encodeURIComponent(id));
+    if (page !== "history" || request !== historyLocateRequest) return;
+    historyLocatedTask = task;
+    historyItems = [...historyItems.filter(item => item.id !== task.id), task];
+    announce("");
+    taskDetail(task);
+  } catch (error) {if (page === "history" && request === historyLocateRequest) announce(error.message, true);}
 }
 
 async function selectModel(id, task) {
@@ -594,6 +620,7 @@ async function clickAction(action, id) {
     return studio();
   }
   if (action.startsWith("supplier-")) return supplierAction(action, id);
+  if (action.startsWith("workflow-")) return workflowPageAction(action, id);
   if (action === "use-model") return selectModel(id);
   if (action === "mode") {
     cacheDraft();
@@ -716,6 +743,7 @@ document.addEventListener("click", async event => {
     else announce(error.message, true);
   } finally {
     control.disabled = false;
+    if (page === "workflows") syncWorkflowControls();
   }
 });
 

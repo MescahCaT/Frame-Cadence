@@ -255,3 +255,28 @@ pre { white-space: pre-wrap; overflow-wrap: anywhere; background: var(--well); p
 }
 @media (max-width: 480px) { .studio-models { grid-template-columns: minmax(0, 1fr); } }
 
+.workflow-page { display: grid; grid-template-columns: 230px minmax(0, 1fr); gap: 24px; align-items: start; }
+.workflow-library { display: grid; gap: 10px; padding: 16px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
+.workflow-library > button { display: grid; gap: 5px; text-align: left; justify-content: stretch; }
+.workflow-library > button[aria-pressed=true] { border-color: var(--accent); }
+.workflow-library small { color: var(--muted); }
+#workflow-exceptions { border-top: 1px solid var(--line); padding-top: 12px; min-width: 0; }
+#workflow-exceptions article { display: grid; gap: 7px; padding: 10px 0; border-bottom: 1px solid var(--line); }
+#workflow-exceptions .actions { display: flex; flex-wrap: wrap; gap: 8px; }
+#workflow-exceptions button, #workflow-exceptions a { font-size: 12px; }
+#workflow-exceptions summary { cursor: pointer; font-size: 13px; }
+.workflow-detail { min-width: 0; }
+.workflow-detail .panel { padding: 20px; display: grid; gap: 14px; }
+.workflow-detail header { margin: 0; }
+.workflow-detail .actions { flex-wrap: wrap; }
+.workflow-detail details { min-width: 0; }
+.workflow-detail summary { cursor: pointer; }
+.workflow-table-scroll { max-height: 430px; overflow: auto; border: 1px solid var(--line); border-radius: 8px; }
+.workflow-table-scroll table { border-collapse: collapse; min-width: 100%; font-size: 13px; }
+.workflow-table-scroll th, .workflow-table-scroll td { padding: 10px; text-align: left; vertical-align: top; border-bottom: 1px solid var(--line); max-width: 340px; overflow-wrap: anywhere; }
+.workflow-table-scroll th { position: sticky; top: 0; background: var(--surface); white-space: nowrap; }
+.workflow-table-scroll pre { max-width: 320px; white-space: pre-wrap; }
+#workflow-batch-list { display: flex; gap: 8px; flex-wrap: wrap; }
+#workflow-batch { display: grid; gap: 12px; }
+.workflow-publish { display: grid; gap: 8px; margin-top: 12px; }
+@media (max-width: 850px) { .workflow-page { grid-template-columns: minmax(0, 1fr); } .workflow-library { max-height: 230px; overflow: auto; } }

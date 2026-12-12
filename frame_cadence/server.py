@@ -17,6 +17,7 @@ STATIC = {
     "/": "index.html", "/app.js": "app.js", "/suppliers.js": "suppliers.js", "/chat.js": "chat.js", "/theme.js": "theme.js", "/style.css": "style.css",
     "/canvas": "canvas.html", "/canvas-assets/canvas.js": "canvas-assets/canvas.js",
     "/canvas-assets/canvas.css": "canvas-assets/canvas.css",
+    "/workflows.js": "workflows.js",
 }
 
 
@@ -80,6 +81,12 @@ def handler_for(app):
         "/api/workflow-revoke": lambda data: app.workflows.revoke(data.get("id")),
         "/api/workflow-run": lambda data: app.workflows.start(data.get("id"), data),
         "/api/workflow-status": lambda data: app.workflows.status(data.get("id"), data.get("run_id")),
+        "/api/workflow-template": app.workflows.template,
+        "/api/workflow-batch-preview": app.workflows.preview_batch,
+        "/api/workflow-batch-start": app.workflows.start_batch,
+        "/api/workflow-batch-status": app.workflows.batch_status,
+        "/api/workflow-batch-stop": app.workflows.stop_batch,
+        "/api/workflow-batch-retry": app.workflows.retry_batch_row,
         "/api/task": job_action,
         "/api/cost": lambda data: {"actual": tasks.refresh_actual(data["id"])},
         "/api/folder": show_folder,
@@ -187,6 +194,15 @@ def handler_for(app):
                     self.json(app.conversations.load(parse_qs(url.query).get("id", [""])[0]))
                 elif url.path == "/api/workflow":
                     self.json(app.workflows.get(parse_qs(url.query).get("canvas_id", [""])[0]))
+                elif url.path == "/api/workflows":
+                    self.json(app.workflows.list())
+                elif url.path == "/api/workflow-batches":
+                    self.json(app.workflows.list_batches(parse_qs(url.query).get("id", [""])[0]))
+                elif url.path == "/api/workflow-batch-file":
+                    query = parse_qs(url.query)
+                    path = app.workflows.batch_file(query.get("batch_id", [""])[0], query.get("row_id", [""])[0],
+                                                    int(query.get("index", ["-1"])[0]))
+                    self.file(path)
                 elif (match := re.fullmatch(r"/api/workflows/([a-f0-9]{32})/runs/([a-f0-9]{32})", url.path)):
                     token = self.headers.get("Authorization", "").removeprefix("Bearer ")
                     try:
@@ -250,6 +266,7 @@ def handler_for(app):
                     self.json({"file": identity})
                     return
                 limit = (140 * 1024 * 1024 if url.path in ("/api/canvas-package-inspect", "/api/canvas-package-import")
+                         else 26 * 1024 * 1024 if url.path == "/api/workflow-batch-preview"
                          else 16 * 1024 * 1024 if url.path == "/api/workflow-run" else 2 * 1024 * 1024)
                 if not 0 < length <= limit:
                     raise ValueError("请求大小无效")

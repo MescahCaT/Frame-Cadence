@@ -89,8 +89,6 @@ function Editor({initial, list, open, onSaved, onCopied, onDeleted, loading, loa
   const [workflowOpen, setWorkflowOpen] = useState(false);
   const [workflowBusy, setWorkflowBusy] = useState(false);
   const [workflowError, setWorkflowError] = useState("");
-  const [workflowRun, setWorkflowRun] = useState(null);
-  const [workflowRunBusy, setWorkflowRunBusy] = useState(false);
   const [previews, setPreviews] = useState({});
   const [panel, setPanel] = useState(null);
   const [execution, setExecution] = useState(null);
@@ -118,7 +116,7 @@ function Editor({initial, list, open, onSaved, onCopied, onDeleted, loading, loa
   const viewport = useRef(initial.graph.viewport);
   const executionBusy = ["checking", "starting", "unconfirmed", "queued", "running", "stopping"].includes(execution?.state);
   const executionPending = ["checking", "starting", "unconfirmed"].includes(execution?.state);
-  const locked = loading || (saving && !backgroundSaving) || uploads > 0 || !!running || !!uncertain || !!draft || workflowRunBusy || executionPending;
+  const locked = loading || (saving && !backgroundSaving) || uploads > 0 || !!running || !!uncertain || !!draft || executionPending;
   const taskBusy = node => taskPending(node.data.task_id, taskStates[node.id], contract?.task_finished);
   const workflowProtectedIds = protectedNodes(execution, edges);
   const protectedIds = new Set([...workflowProtectedIds, ...nodes.filter(taskBusy).map(node => node.id)]);
@@ -534,47 +532,6 @@ function Editor({initial, list, open, onSaved, onCopied, onDeleted, loading, loa
     finally {setWorkflowBusy(false);}
   }
 
-  function workflowExample() {
-    const inputs = Object.fromEntries((workflow.inputs ?? []).map(field => [field.name,
-      field.kind === "text" ? "要处理的内容" : {url: "https://example.com/reference.png"}]));
-    return JSON.stringify({request_id: crypto.randomUUID(), inputs}, null, 2);
-  }
-
-  async function runWorkflowForm(event) {
-    event.preventDefault();
-    if (!workflow?.enabled || workflowRunBusy) return;
-    setWorkflowRunBusy(true);
-    setWorkflowError("");
-    try {
-      const form = event.currentTarget;
-      const inputs = {};
-      for (const field of workflow.inputs) {
-        const control = form.elements["input_" + field.name];
-        if (field.kind === "text") inputs[field.name] = control.value;
-        else {
-          const file = control.files[0];
-          if (!file) throw new Error("请选择 " + field.label);
-          if (file.size > 8 * 1024 * 1024) throw new Error("参考图最多 8 MiB");
-          inputs[field.name] = {data_url: await new Promise((resolve, reject) => {
-            const reader = new FileReader();
-            reader.onload = () => resolve(reader.result);
-            reader.onerror = () => reject(new Error("无法读取参考图"));
-            reader.readAsDataURL(file);
-          })};
-        }
-      }
-      const run = await request("workflow-run", post({id: workflow.id, request_id: crypto.randomUUID(), inputs}));
-      setWorkflowRun(run);
-      while (true) {
-        await new Promise(resolve => setTimeout(resolve, 1500));
-        const result = await request("workflow-status", post({id: workflow.id, run_id: run.run_id}));
-        setWorkflowRun(result);
-        if (!["queued", "running"].includes(result.state)) break;
-      }
-    } catch (error) {setWorkflowError(error.message);}
-    finally {setWorkflowRunBusy(false);}
-  }
-
   const visibleNodes = nodes.map(node => ({...node, dragHandle: ".card-title",
     className: plannedIds.includes(node.id) ? "planned-node" : undefined,
     data: {...node.data, edited, update: updateNode, locked: locked || workflowProtectedIds.has(node.id),
@@ -632,44 +589,6 @@ function Editor({initial, list, open, onSaved, onCopied, onDeleted, loading, loa
       }}>放弃草稿</button>
     </section>}
     {draftError && <p className="canvas-alert" role="alert">{draftError}</p>}
-    {workflowOpen && <section className="workflow-panel" aria-label="循环接口设置">
-      <header><h2>循环接口 · {document.name}</h2><button type="button" onClick={() => setWorkflowOpen(false)}>关闭</button></header>
-      {workflowError && <p className="canvas-alert" role="alert">{workflowError}</p>}
-      {workflow?.enabled ? <>
-        <p className="help">流程版本 {workflow.revision} · 令牌只在创建或轮换时显示。本接口仅允许本机程序调用。</p>
-        <p>POST <code>/api/workflows/{workflow.id}/runs</code></p>
-        <div className="actions">
-          <button type="button" disabled={workflowBusy} onClick={() => workflowAction("refresh")}>更新为当前画布</button>
-          <button type="button" disabled={workflowBusy} onClick={() => workflowAction("rotate")}>轮换令牌</button>
-          <button type="button" disabled={workflowBusy} onClick={() => workflowAction("revoke")}>停用接口</button>
-        </div>
-        {workflow.token && <label>新令牌（请立即保存）<input type="password" readOnly value={workflow.token}
-          onFocus={event => event.target.select()} /><button type="button" onClick={() => navigator.clipboard?.writeText(workflow.token)}>复制令牌</button></label>}
-        <h3>输入字段</h3>
-        <div className="workflow-fields">{workflow.inputs.map(field =>
-          <p key={field.name}><strong>{field.label}</strong> · <code>{field.name}</code> · {field.kind === "text" ? "文字" : "参考图"}</p>)}</div>
-        <p className="help">图片可提交 HTTPS URL 或 PNG/JPEG/WebP 的 data URL；固定提示词不会随每次输入变化。</p>
-        <form className="workflow-form" onSubmit={runWorkflowForm}>
-          <h3>手动运行</h3>
-          <div className="fields">{workflow.inputs.map(field => field.kind === "text" ?
-            <label key={field.name}>{field.label}<textarea name={"input_" + field.name} required maxLength={contract?.prompt_limits.text} rows={2} /></label> :
-            <label key={field.name}>{field.label}<input name={"input_" + field.name} type="file" required accept="image/png,image/jpeg,image/webp" /></label>)}</div>
-          <button type="submit" className="primary" disabled={workflowRunBusy}>{workflowRunBusy ? "流程运行中…" : "运行流程"}</button>
-        </form>
-        {workflowRun && <div className="workflow-run" aria-live="polite"><strong>{workflowRun.state}</strong>
-          {workflowRun.progress && <span> · {workflowRun.progress.completed}/{workflowRun.progress.total}</span>}
-          {workflowRun.error && <p role="alert" className="canvas-alert">{workflowRun.error}</p>}
-          {workflowRun.result?.map(item => <div key={item.node_id}><strong>{item.kind}</strong>
-            {item.text && <pre>{item.text}</pre>}
-            {item.media?.map(url => <img key={url} src={url} alt="流程输出" />)}</div>)}</div>}
-        <pre>{'Authorization: Bearer <令牌>\nContent-Type: application/json\n\nPOST http://127.0.0.1:48765/api/workflows/' +
-          workflow.id + '/runs\n' + workflowExample() + '\n\nGET http://127.0.0.1:48765/api/workflows/' +
-          workflow.id + '/runs/{run_id}'}</pre>
-      </> : <>
-        <p>红色固定提示词会保留，绿色文字和参考图将变成调用字段，蓝色 AI 节点按连线顺序运行。</p>
-        <button type="button" className="primary" disabled={workflowBusy} onClick={() => workflowAction("create")}>启用循环接口</button>
-      </>}
-    </section>}
     {(saveError || loadError || issues.length > 0) && <div role="alert" className="canvas-alert">
       {saveError || loadError || "请检查标有黄色警告的节点。"}
       {issues.map((issue, index) => <button type="button" key={index} className="issue-locate"
@@ -738,8 +657,16 @@ function Editor({initial, list, open, onSaved, onCopied, onDeleted, loading, loa
         <button type="button" disabled={locked} onClick={() => setPanel(panel === "share" ? null : "share")}>导入 / 导出</button>
         <button type="button" disabled={locked} onClick={() => setPanel(panel === "templates" ? null : "templates")}>模板</button>
         <button type="button" disabled={locked || !document.revision} onClick={() => setPanel(panel === "versions" ? null : "versions")}>历史版本</button>
-        <button type="button" disabled={locked || saving || !document.revision || workflowBusy} onClick={openWorkflow}>循环接口</button>
+        <button type="button" disabled={locked || saving || !document.revision || workflowBusy} onClick={openWorkflow}>发布工作流</button>
           </div>
+          {workflowOpen && <div className="workflow-publish">
+            {workflowError && <p className="card-error">{workflowError}</p>}
+            <p className="help">{workflow?.enabled ? `已发布版本 ${workflow.revision}` : "发布已保存画布，在工作流页面导入批次运行。"}</p>
+            <button type="button" disabled={workflowBusy} onClick={() => workflowAction(workflow?.enabled ? "refresh" : "create")}>
+              {workflow?.enabled ? "更新发布" : "确认发布"}
+            </button>
+            <a href="/#workflows">管理工作流与批次</a>
+          </div>}
         </section>
       </FloatingWorkbench>
       <ReactFlow aria-label="工作流画布" colorMode="dark" ariaLabelConfig={controlsLabels}

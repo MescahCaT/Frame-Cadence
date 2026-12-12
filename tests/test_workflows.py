@@ -141,7 +141,7 @@ class WorkflowTests(unittest.TestCase):
         ])
         self.assertEqual(self.app.workflows.get(canvas["id"])["inputs"], workflow["inputs"])
 
-    def test_schema_requires_user_input_and_ai_output_and_rejects_video_inputs(self):
+    def test_schema_requires_user_input_and_ai_output_and_accepts_video_inputs(self):
         fixed = self.text_node("Only fixed", role="fixed")
         with self.assertRaisesRegex(ValueError, "绿色输入"):
             self.app.workflows.input_schema(self.app.canvases.graph(self.canvas([fixed])["graph"]))
@@ -151,8 +151,7 @@ class WorkflowTests(unittest.TestCase):
         video = {"id": str(uuid4()), "type": "video", "position": {"x": 0, "y": 0},
                  "data": {"mode": "input", "text": "", "input_name": "clip", "input_label": "Clip"}}
         graph = self.app.canvases.graph(self.canvas([fixed, subject, video, self.generate("run")])["graph"])
-        with self.assertRaisesRegex(ValueError, "暂不支持参考视频"):
-            self.app.workflows.input_schema(graph)
+        self.assertEqual(self.app.workflows.input_schema(graph)[-1]["kind"], "video")
 
     def test_input_values_are_exact_and_images_accept_only_https_or_bounded_data_urls(self):
         source, fixed, subject, reference, first, _ = self.fixture_graph()

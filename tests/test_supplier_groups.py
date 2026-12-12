@@ -25,7 +25,7 @@ class SupplierTimeTests(unittest.TestCase):
             db.commit()
         store = Store(path)
         with store.session() as db:
-            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 7)
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 8)
             self.assertEqual(dict(db.execute("SELECT id,label,created FROM accounts").fetchone()),
                              {"id": "legacy", "label": "Old supplier", "created": ""})
         Store(path)

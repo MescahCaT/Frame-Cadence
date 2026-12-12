@@ -58,6 +58,7 @@ class Store:
                     PRAGMA user_version = 2;
                     COMMIT;
                 """)
+
             if db.execute("PRAGMA user_version").fetchone()[0] == 2:
                 db.executescript("""
                     BEGIN IMMEDIATE;
@@ -136,6 +137,31 @@ class Store:
                     SELECT id,revision,name,graph,updated FROM canvases
                     WHERE NOT EXISTS (SELECT 1 FROM canvas_versions WHERE canvas_id=canvases.id);
                     PRAGMA user_version = 7;
+                    COMMIT;
+                """)
+
+            if db.execute("PRAGMA user_version").fetchone()[0] == 7:
+                db.executescript("""
+                    BEGIN IMMEDIATE;
+                    CREATE TABLE IF NOT EXISTS workflow_previews (
+                        id TEXT PRIMARY KEY, workflow_id TEXT NOT NULL, revision INTEGER NOT NULL,
+                        graph TEXT NOT NULL, content_hash TEXT NOT NULL, rows TEXT NOT NULL,
+                        configuration TEXT NOT NULL, created TEXT NOT NULL
+                    );
+                    CREATE TABLE IF NOT EXISTS workflow_batches (
+                        id TEXT PRIMARY KEY, workflow_id TEXT NOT NULL, request_id TEXT NOT NULL,
+                        preview_id TEXT NOT NULL, revision INTEGER NOT NULL, concurrency INTEGER NOT NULL,
+                        state TEXT NOT NULL, created TEXT NOT NULL, updated TEXT NOT NULL,
+                        UNIQUE(workflow_id,request_id)
+                    );
+                    CREATE TABLE IF NOT EXISTS workflow_batch_rows (
+                        id TEXT PRIMARY KEY, batch_id TEXT NOT NULL REFERENCES workflow_batches(id),
+                        line INTEGER NOT NULL, inputs TEXT NOT NULL, output_directory TEXT NOT NULL,
+                        graph TEXT NOT NULL, state TEXT NOT NULL, progress TEXT NOT NULL,
+                        result TEXT NOT NULL, error TEXT, created TEXT NOT NULL, updated TEXT NOT NULL
+                    );
+                    CREATE INDEX IF NOT EXISTS workflow_batch_rows_batch ON workflow_batch_rows(batch_id,line);
+                    PRAGMA user_version = 8;
                     COMMIT;
                 """)
 

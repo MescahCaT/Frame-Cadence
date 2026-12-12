@@ -13,6 +13,8 @@ from .config import MAX_TEXT_LENGTH
 from .provider import https_url
 from .references import save_reference
 from .store import decode, encode, now
+from .workflow_batches import WorkflowBatches
+
 
 MAX_IMAGE_BYTES = 8 * 1024 * 1024
 DATA_IMAGE = re.compile(r"data:image/(png|jpeg|webp);base64,([A-Za-z0-9+/=]+)")
@@ -31,7 +33,7 @@ def workflow_request_id(value):
         raise ValueError("request_id 须为 UUID，用于防止重复执行") from None
 
 
-class Workflows:
+class Workflows(WorkflowBatches):
     """Saved canvases expose a local bearer-token API with asynchronous run status."""
 
     def __init__(self, store, canvases, tasks, credentials):
@@ -39,12 +41,13 @@ class Workflows:
         self.executor = ThreadPoolExecutor(max_workers=2, thread_name_prefix="workflow")
         self.lock = threading.Lock()
         self.active = set()
+        self.batch_active = set()
         self.stop_event = threading.Event()
+        self.batch_executor = ThreadPoolExecutor(max_workers=4, thread_name_prefix="workflow-batch")
+        self.row_executor = ThreadPoolExecutor(max_workers=10, thread_name_prefix="workflow-row")
 
     @staticmethod
     def input_schema(graph):
-        if any(node["type"] == "video" and node["data"]["mode"] == "input" for node in graph["nodes"]):
-            raise ValueError("当前循环表单支持文字和参考图输入，暂不支持参考视频")
         values = []
         for node in graph["nodes"]:
             fields = node["data"]
@@ -72,7 +75,8 @@ class Workflows:
 
     def list(self):
         with self.store.session() as db:
-            return [dict(row) | {"inputs": self.input_schema(decode(row["graph"]))}
+            return [{key: row[key] for key in ("id", "canvas_id", "name", "revision", "created", "updated")} |
+                    {"inputs": self.input_schema(decode(row["graph"]))}
                     for row in db.execute("SELECT * FROM workflows ORDER BY updated DESC")]
 
     def get(self, canvas_id):
@@ -113,7 +117,7 @@ class Workflows:
         with self.store.session() as db:
             db.execute("UPDATE workflows SET name=?,revision=?,graph=?,updated=? WHERE id=?",
                        (canvas["name"], canvas["revision"], encode(graph), now(), current["id"]))
-        return {"id": current["id"], "canvas_id": canvas["canvas_id"], "name": canvas["name"],
+        return {"id": current["id"], "canvas_id": canvas["id"], "name": canvas["name"],
                 "revision": canvas["revision"], "inputs": schema, "enabled": True}
 
     def rotate(self, identity):
@@ -136,13 +140,18 @@ class Workflows:
 
     def has_active_runs(self, identity):
         with self.store.session() as db:
-            return bool(db.execute("SELECT 1 FROM workflow_runs WHERE workflow_id=? AND state IN ('queued','running') LIMIT 1",
-                                   (workflow_id(identity),)).fetchone())
+            return bool(db.execute("SELECT 1 FROM workflow_runs WHERE workflow_id=? AND state IN ('queued','running') "
+                                   "UNION ALL SELECT 1 FROM workflow_batches WHERE workflow_id=? AND state IN ('queued','running') LIMIT 1",
+                                   (workflow_id(identity), workflow_id(identity))).fetchone())
 
     def recover(self):
         with self.store.session() as db:
             db.execute("UPDATE workflow_runs SET state='unknown',error=?,updated=? WHERE state IN ('queued','running')",
                        ("应用重启时流程状态中断；请核对关联任务后再决定是否重跑", now()))
+            db.execute("UPDATE workflow_batch_rows SET state='unknown',error=?,updated=? WHERE state='running'",
+                       ("应用重启，原任务保留且不会自动重新提交", now()))
+            db.execute("UPDATE workflow_batch_rows SET state='stopped',updated=? WHERE state='queued'", (now(),))
+            db.execute("UPDATE workflow_batches SET state='unknown',updated=? WHERE state IN ('queued','running')", (now(),))
 
     def authorize(self, identity, token):
         identity = workflow_id(identity)
@@ -297,6 +306,8 @@ class Workflows:
     def stop(self):
         self.stop_event.set()
         self.executor.shutdown(wait=False, cancel_futures=True)
+        self.batch_executor.shutdown(wait=False, cancel_futures=True)
+        self.row_executor.shutdown(wait=False, cancel_futures=True)
 
     def status(self, identity, run_id):
         identity, run_id = workflow_id(identity), workflow_id(run_id)
